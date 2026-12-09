@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function roleIs(role) {
+      return request.auth != null && request.auth.token.attendanceRole == role;
+    }
+
+    function staff() {
+      return roleIs('admin') || roleIs('kiosk');
+    }
+
+    function pad(value) {
+      return (value < 10 ? '0' : '') + string(value);
+    }
+
+    function schoolDate(clock) {
+      return string(clock.year()) + '-' + pad(clock.month()) + '-' + pad(clock.day());
+    }
+
+    function validAttendance(key) {
+      let data = request.resource.data;
+      let clock = request.time + duration.value(7, 'h');
+      let student = get(/databases/$(database)/documents/faces/$(data.studentDocId)).data;
+      let late = clock.hours() * 3600 + clock.minutes() * 60 + clock.seconds() > 28800;
+      return data.keys().hasAll(['name', 'id', 'room', 'dateValue', 'date', 'time', 'status',
+          'method', 'timestamp', 'createdAt', 'studentDocId'])
+        && data.keys().hasOnly(['name', 'id', 'room', 'dateValue', 'date', 'time', 'status',
+          'method', 'timestamp', 'createdAt', 'studentDocId'])
+        && data.id is string && data.id.matches('^[0-9]{1,24}$')
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.room is string && data.room.size() <= 40
+        && data.studentDocId is string && data.studentDocId.matches('^[^/]{1,128}$')
+        && data.createdAt == request.time
+        && data.dateValue == schoolDate(clock)
+        && key == data.dateValue + '_' + data.id
+        && data.status == (late ? 'LATE' : 'ON TIME')
+        && data.method in ['manual', 'face']
+        && data.date is string && data.date.size() <= 100
+        && data.time is string && data.time.matches('^[0-9]{2}:[0-9]{2}:[0-9]{2}$')
+        && data.timestamp is string && data.timestamp.size() <= 32
+        && (
+          ('id' in student && 'name' in student && 'room' in student
+            && student.id == data.id && student.name == data.name && student.room == data.room)
+          || (!('id' in student) && 'label' in student
+            && (student.label == data.name + '|' + data.id + '|' + data.room
+              || (data.room == '-' && student.label == data.name + '|' + data.id)))
+        );
+    }
+
+    match /faces/{key} {
+      allow read: if staff();
+      allow create, update, delete: if roleIs('admin');
+    }
+
+    match /attendance/{key} {
+      allow list, delete: if roleIs('admin');
+      allow get: if roleIs('admin') || (roleIs('kiosk')
+        && key.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{1,24}$'));
+      allow create: if staff() && validAttendance(key);
+    }
+  }
+}
